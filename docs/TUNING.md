@@ -18,6 +18,7 @@ Characteristic: many concurrent `p4 submit` connections, high rate of
 | knob | default | write-heavy |
 |---|---|---|
 | `upload_threads` | 8 | Start at 8, then trial 16 if the host and backend have headroom |
+| `primary.max_upload_requests` | 8 | Test 8 and 16 on the actual network path and compare retries and drain time |
 | `restore_threads` | 16 | 4 (cold reads are rare here) |
 | `restore_chunk_threshold_mb` | 8 | 8 (no change) |
 | `restore_chunk_threads` | 8 | 4 |
@@ -26,11 +27,45 @@ Characteristic: many concurrent `p4 submit` connections, high rate of
 | `eviction_target` | derived | derived |
 
 `upload_threads` admits up to four concurrent archives per configured unit.
-Settings of 8 and 16 allow up to 32 and 64 captures or payload transfers
-respectively. Each active multipart object can hold four 8 MiB parts, so
-those settings can hold up to 1 GiB and 2 GiB of multipart payloads
-respectively, plus SDK, packer and staging overhead. Small archives can wait
-for a pack to seal before going clean.
+At 8, up to 32 archives can be capturing, uploading or publishing. Migration
+uses `--jobs` for payload concurrency and can keep up to `min(jobs, 16)`
+additional tasks finishing publication. Both share the same cloud transfer
+policy. `primary.max_upload_requests` bounds active data PUTs and multipart
+parts across all these archives on a backend. The default is eight requests.
+Small recovery descriptors, catalog appends and multipart completion can
+progress while data requests occupy every slot.
+
+The first data PUT of at least 1 MiB can reuse connections opened by
+startup checks. After that, the cloud client keeps these larger PUTs and
+their retries in a separate pool from catalog, read and small requests.
+Each pool uses the same provider settings. The request limit still applies
+across all data uploads, including multipart parts.
+
+A stored object up to 16 MiB uses a single PUT. Larger objects use 8 MiB
+parts, up to four per file plus four additional slots shared across the
+backend. A single large archive can fill eight slots. With the default
+request limit, budget up to 64 MiB for active multipart buffers or 128 MiB
+for single PUT bodies, plus SDK buffers, queued snapshots and packer memory.
+Sealed packs share their existing allocation with the cloud client.
+
+While all request slots are busy, the cache and migration tool can read
+up to two queued file bodies ahead of time per process. Allow up to 32 MiB
+of additional memory for two single PUTs or 16 MiB for two multipart parts.
+The reads keep their place in the request queue. In-memory bodies already
+have their bytes and skip this step. No additional HTTP slots are needed.
+
+Immutable plaintext snapshots up to 16 MiB share a 256 MiB budget across
+the process, including archives waiting for a transfer slot. When this pool
+is full the cache uses a private staging file and migration uses its captured
+spool. On filesystems without reflinks the
+cache hashes while copying the snapshot. Small archives can wait for a pack
+to seal before going clean.
+
+Tune archive and request counts separately. If TCP retransmissions rise
+while throughput levels off, try fewer data requests. If the link is idle
+during capture or publication, increase archive concurrency. A request
+limit applies per cloud client, so two daemon processes can each reach
+the configured count.
 
 Leave `upload_publication_overlap` at its default of `false` for live parallel
 submits. For a cache catching up on files already on disk, setting it to
@@ -46,6 +81,14 @@ three Perforce clients submitting concurrently, the corresponding rates were
 Standalone payload transfers can run concurrently within a catalog shard,
 while the shard serializes catalog publication and compaction to preserve
 revision order.
+For plaintext cloud uploads, the first history lookup can run during the
+payload PUT. Opening a new file can also establish the initial order for
+an empty partition if the writer already holds its era ticket and the
+lookup runs under the partition publication lock. This saves a duplicate
+LIST. Each new lookup for an evicted file still checks remote membership.
+Cold catalog readers can overlap consecutive delta GETs. Two additional
+reads across the process can hold up to 64 MiB of response data in total.
+Validation follows LIST order, including ETag, size and checksum checks.
 Concurrent puts waiting on one shard can share a durable delta containing
 up to 32 entries. A writer with an idle shard publishes immediately. Deletes,
 compaction and catalog snapshots close the current group.
@@ -55,7 +98,19 @@ publication throughput for a depot that stores millions of revisions under one
 top-level directory. Preserve the directory layout in a representative trial.
 
 During a burst, queued object operations can share a check of the configured
-storage identity markers. A plaintext depot has one primary marker.
+storage identity markers. A plaintext depot has one primary marker. Under
+contention, reads can issue up to three additional checks alongside the
+shared check. This trades some extra marker GETs for shorter queues. Each
+operation needs a successful check started after it arrived. Initialization,
+writes and paired namespaces keep the shared, serialized checks.
+
+On a first read-only cache miss in a plaintext depot, the daemon can use
+the catalog entry it just selected to start the download. It checks the
+catalog again before serving the file. This saves one catalog lookup when
+the local pointer still matches and the restore did not wait on another
+claim. A prior local generation, a keystore or a migration validation
+requires a fresh selection under the restore slot.
+
 For packed archives, upload workers compress members concurrently and encrypt
 them when a keystore is configured.
 A sealed chunk publishes its catalog entries before the cache commits the
@@ -74,8 +129,34 @@ To profile a slow drain, set
 a representative submit. The log records elapsed milliseconds for lock
 acquisition, preparation, payload upload, descriptor or seal-marker upload,
 catalog publication and local completion. Standalone records include archive
-paths. Add `objectveil::engine::catalog_shard=debug` to the filter for
+paths. For cloud standalone files the descriptor interval includes the
+overlapping first lookup of the catalog predecessor. The final catalog
+interval includes waiting for the shard and its durable append. The local
+receipt and generation-checked Clean transition share one durable commit.
+Add `objectveil::engine::catalog_shard=debug` to the filter for
 per-partition predecessor lookup and delta PUT timings.
+
+The cache and migration writer can commit up to 32 write observations,
+upload claims and standalone completions in one manifest transaction.
+The first caller requests the database writer immediately. Other callers
+can join while it waits. The writer applies their changes in order. Every
+observation waits for a durable commit before it can trigger an upload.
+If a group fails before commit, the writer records its observations
+individually so that an unrelated invalid change cannot lose a close event.
+A failed commit goes through the existing error and restart paths.
+The scheduler reads the last committed queue snapshot. Claims recheck
+file state and admission inside the write transaction.
+
+The same debug filter logs `manifest dirty transaction` with the end-to-end
+time for each observed write in `observation_us`. For each group,
+`manifest upload transaction` records `writer_wait_us` (time to acquire
+the database writer) and `transaction_us` (time to apply the changes and
+finish the transaction). The group's `transitions` counts all requests,
+including any that failed a generation or admission check. The
+`observations` field counts the write observations within that total. These intervals
+overlap per-file times such as `prepare_ms` and `local_commit_ms`. If
+`writer_wait_us` rises while upload slots sit idle, check the manifest volume's
+write and flush latency during simultaneous submits.
 
 Measure on the production storage path using representative archive sizes,
 multiple concurrent Perforce clients and the parallel submit settings you
@@ -181,14 +262,26 @@ initialized writer installation. Keep the fence until the command exits.
 Pruning verifies the catalog roots before deleting unreferenced segments.
 
 By default, migration starts cold verification of a committed archive while other
-archives upload. Each freed publisher slot can start another archive. For
+archives upload. A completed standalone payload can free its slot while
+the recovery descriptor, catalog and local state are committed. For
 workloads that prioritize getting copies
 into Blob Storage earlier, `--upload-first` publishes a bounded window of
 archives before reading that window back on the same host. Count and spool
 limits force verification to catch up. Both modes report
 the time of the last observed archive publication (`last_publication_seconds`)
-and `verification_tail_seconds`, time spent draining remaining verification work after publication. Measure
+and `verification_tail_seconds`, cumulative time spent finishing verification
+when draining windows. Check `workspace_recounts` and `staging_bytes_reused`
+if uploads pause while verifications continue. Measure
 both final publication and fully verified completion on the Perforce host.
+
+If slow downloads block new uploads, use
+[`--upload-only` followed by `--verify-only`](migration.md#separate-upload-and-verification-passes)
+with the same job directory. The first process confirms catalog publication
+and releases each temporary copy without scheduling cold verification. The second
+process verifies the complete recorded selection. Time each command through
+exit and include both when estimating time to cutover. The upload-only report
+is explicitly unverified. Keep the source and job state until verification
+and any necessary follow-up passes have succeeded.
 
 Two trials of each mode on a four-core OpenStack test host used a live Azure
 Blob endpoint, 24 jobs, 72 incompressible 16 MiB revisions and 72 companion
@@ -235,9 +328,25 @@ throughput. Read-only validation has 16 active workers and admits up to 64 ENSUR
 including queued work and unfinished blocking hashes, independently of
 `restore_threads`. Admission overflow returns BUSY; the matching shim waits
 within its operation deadline. Increasing worker configuration does not remove that limit or a
-shim's absolute restore deadline. Range downloads can matter above
-`restore_chunk_threshold_mb` (default 8 MiB), but backend latency and bandwidth
-must be measured on the actual deployment.
+shim's absolute restore deadline.
+
+For bulk restores, first compare 8 and 16 simultaneous application reads
+of distinct cold archives. Hold `restore_chunk_threads` fixed. When one
+file waits for its last range or a catalog check, other readers can still
+receive data. A single application read cannot use extra file workers.
+
+Next, on larger standalone archives, compare per-file range limits of 8
+and 16 at the same reader count. Range downloads apply at or above
+`restore_chunk_threshold_mb` (default 8 MiB). Check the actual `lanes`
+in the restore profile. For example, a 16 MiB file at the default threshold
+already fits in six ranges, so raising the limit from 8 to 16 cannot give
+that file more streams. Measure cold time to first byte and sustained
+throughput separately.
+
+An isolated small member can use one exact range read without waiting for
+a batching timer. Concurrent requests for the same pack can share a full
+download. A verified pack size can be reused on later reads. The current
+catalog still determines which members may be served.
 
 ### C. Balanced (the default shape)
 
@@ -269,14 +378,129 @@ not configurable and not a per-wake-up file count.
   wrapper, so `restore_chunk_threshold_mb` + `restore_chunk_threads`
   drive parallel range GET uniformly — there is no per-cloud SDK with
   its own range behaviour. A file at or above `restore_chunk_threshold_mb`
-  is fetched with `restore_chunk_threads` parallel range GETs
-  (`restore_chunk_threads > 1`); set the threshold to `0` to disable
-  ranging entirely. If you see low per-file restore throughput for large
-  blobs, lower `restore_chunk_threshold_mb` so ranging kicks in sooner.
+  can use up to `restore_chunk_threads` simultaneous range GETs when the
+  setting exceeds 1 and the object has a strong ETag. At the default
+  threshold allow one lane per 3 MiB, rounded up, so a 16 MiB file uses
+  at most six lanes. Lower thresholds use half the threshold as the
+  target when it is below 3 MiB. Each restore gets one lane and the
+  backend shares 40 extra lanes across all restores, or enough for one
+  file to reach the configured maximum if that is higher. A new restore
+  can start immediately on one lane when all extras are busy.
+  Known-size restores take extra lanes after the HEAD request, sharing
+  them according to the number of active range candidates. When all
+  ranges have started, each completed range returns an extra lane
+  even if another range is slow.
+  A single restore uses ranges up to 16 MiB. When several restores compete,
+  each new transfer uses ranges up to 4 MiB, even with just one lane. This
+  reduces the risk of a response hitting the provider timeout on a busy link.
+  Free lanes take the next range immediately. Each active range can buffer up to 256 KiB
+  of small response frames before writing to disk, in addition to SDK
+  buffers. Set the threshold to `0` to disable parallel range downloads.
 - **NFS**: `restore_chunk_*` knobs are no-ops (the NFS backend reports
   no range-read capability). NFS reads go through the kernel page
   cache. The useful knobs are `max_cache_gb` and `low_watermark_gb`
   only.
+
+## Slow cloud requests
+
+The cache and migration tool use the same recovery policy for Azure, S3
+and GCS. For each nonempty, unconditional data PUT or multipart part, the
+client checks for response headers at 4, 8 and 12 seconds on its first
+attempt. This includes metadata over 8 MiB sent by the bulk uploader. An
+early timeout requires at least three successful uploads on the same
+client that finished during the wait, each at least as large and taking
+less than half as long. The client keeps only the last 32 successes. A
+slow link with no fast peers keeps its usual timeout. This is a heuristic.
+The HTTP client cannot tell whether a provider accepted a PUT whose reply
+was lost.
+
+The SDK applies its existing retry limit and backoff with the same body
+and destination, including the same multipart part or block ID. Conditional
+writes and multipart creation and completion keep their normal timeouts.
+A bucket with versioning can retain a second, identical version after a
+lost response. A cancelled request can still have data queued in the
+network stack. Keep the provider's incomplete-upload cleanup policy enabled.
+
+A GET or HEAD with no response headers after four seconds can retry early.
+The client gives new requests the usual header timeout for the next 15
+seconds. Once a GET body starts, four seconds without data can trigger a
+request for the missing suffix with `If-Match` on the original strong ETag.
+The next two idle limits are eight and 30 seconds. The timer excludes
+local disk writes and hashing. ObjectVeil requires a strong validator
+for these suffix requests and checks the exact range, original object size
+and ETag before accepting more bytes. Without it, ObjectVeil keeps the
+ordinary body timeout. The provider SDK has separate retries for transport
+errors. Normal whole-file integrity checks still apply.
+
+A GET can also make steady but unusually slow progress. After 1.5 seconds
+of body read time, ObjectVeil checks for four comparable reads on the same
+backend that each ran more than four times faster. Each must cover at least
+half the original request size, take at most 1.5 seconds of body read time,
+and finish during this transfer in the last 1.5 seconds.
+A retry requires at least 1 MiB left and an estimated second
+of work remaining. ObjectVeil drops the old body before requesting the
+unread suffix. This can add a billable GET. It uses one of the existing
+suffix retries, at most once per response. The backend requires 32 new
+successful, unretried reads of at least 1 MiB with a strong ETag before
+each such retry, with a minimum of 1.5 seconds between retries.
+Idle timeouts remain independent of this limit.
+
+Enable `objectveil::transfer=info` to see early header timeouts and
+`objectveil::storage::object_store_backend=debug` for resumed GET bodies.
+Compare the time to the last durable file with the time to transfer most
+of the bytes. A few slow requests can dominate the first measurement.
+The debug field `reason` distinguishes slow progress from an idle stall.
+If the last few percent of verification take several seconds with no
+retry messages, check the receive rate on individual connections. Eligible
+8–16 MiB plaintext verification reads can use two streams at or above
+the restore threshold when `restore_chunk_threads` is at least two.
+For migration, [compare archive
+concurrency at a fixed upload limit](migration.md#plan-import-and-resume).
+
+For a short diagnostic run, set
+`RUST_LOG=info,objectveil::restore_profile=debug,objectveil::publication_profile=debug`.
+For uploads, compare `payload_ms`, `descriptor_ms`, `catalog_ms` and
+`local_commit_ms`. For a single data PUT, `slot_wait_ms` measures time
+waiting for a data request slot and `single_put_ms` starts after admission.
+The latter includes any remaining source reads, the request and SDK retries.
+Multipart uploads report the corresponding duration as `part_put_ms`.
+On both paths, `body_read_us` measures body preparation including any
+single-PUT end-of-file check. `admitted_read_us` measures the portion of
+that work after admission. A read with `read_ahead=true` can finish while
+waiting for a slot. `provider_put_us` includes signing, transmission, the
+provider response and SDK backoff. The `cloud PUT attempt` events give
+each data request's `attempt_ms`, `retry` flag and HTTP `status`. Status
+zero indicates an attempt that ended without an HTTP response. These
+durations overlap. A slow response by itself cannot identify a network
+or storage-service delay.
+
+For downloads, `download ranges scheduled` records the number of active
+restores, the lanes assigned, the range size limit and how many times
+a lane will take another request. `cloud GET attempt` reports HTTP status and time to
+headers (`header_us`) for each attempt, including retries. For bodies
+of at least 1 MiB, compare `body_wait_us` and `longest_wait_us` with
+`body_us` and local `finalize_ms`. The first two measure time waiting for
+response frames. A large gap between body duration and wait time can
+indicate work on the receiving host. `resumes` counts ObjectVeil's
+requests for a missing suffix. The provider SDK can also retry internally.
+
+If slots stay busy and retransmissions increase, try one fewer data
+request at a time. Use the same input, jobs and spool budget. Compare
+throughput through the final publication, the slowest PUTs and the time
+through full migration verification. A lower retransmission count alone
+does not establish that the job finished sooner.
+Check `shared_marker_ms` for time spent validating the namespace on the
+shared path. The initial `predecessor_ms` lookup can overlap
+both transfer and descriptor publication. For cold verification, inspect
+`verify_ms` and `streams`. Compare cache
+`catalog_ms`, `materialize_ms` and `verify_local_ms` with the underlying
+`marker_ms` and parallel download timings. The download reports
+`transfer_ms` and `finalize_ms`. Within finalization, `sync_ms` and `hash_ms`
+can overlap. Use `sync_and_hash_ms` for their combined elapsed time.
+Migration logs the catalog checks before and after a plaintext standalone
+download, the transfer queue wait, the download and destination publication.
+Some intervals include other reported work. Avoid summing nested timings
+or adding times across concurrent files.
 
 ## Storage class (cost tiering)
 

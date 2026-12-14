@@ -66,13 +66,40 @@ fallbacks or mutations outside the migration destination.
 
 ## Multipart and local resource limits
 
-The shared cloud uploader uses a single PUT for a stored object up to 8 MiB.
-For larger objects it uses four concurrent 8 MiB part buffers, with at most
-10,000 parts per object. It verifies the actual source length, refuses an
+The shared cloud uploader uses a single PUT for a stored object up to 16 MiB.
+Larger uploads use 8 MiB parts, with at most 10,000 parts per object.
+Each active upload has four part slots and may borrow from four extra slots
+shared across that backend. The cache and migration tool each limit aggregate
+data PUTs and parts to `primary.max_upload_requests` per backend (default 8).
+Small control writes can proceed while the payload slots are busy.
+Buffered packs share their sealed allocation
+between parts until each request has finished or been cancelled.
+The uploader verifies the actual source length, refuses an
 oversized stored object before upload and handles short/growing input as failure.
 Cancellation and failed completion attempt to abort the multipart upload.
 SIGKILL, power loss and provider failure can still leave parts; provider lifecycle
 cleanup of incomplete uploads is an operational requirement.
+
+Parallel downloads keep at most `restore_chunk_threads` requests active per
+object. Each range requires the original strong ETag and covers at most
+16 MiB for an isolated file or 4 MiB when restores compete. File size and
+a shared pool of extra range requests limit fan-out.
+An eligible archive with a known stored size can start with a HEAD
+request to obtain the validator. A single stream handles objects without
+a strong ETag. A stalled body can [resume at the first missing byte](../TUNING.md#slow-cloud-requests)
+only with the original validator. The downloader checks each response's
+size and range. After all range writes finish, it syncs and hashes the
+assembled file concurrently through the same open file. Both operations
+must succeed and the file's identity and metadata must still match before
+publication. The downloader also syncs the parent directory. Verification-only reads
+of plaintext standalone files can instead stream directly through BLAKE3
+without installing a file. Eligible objects from 8 through 16 MiB use
+two ranges when an extra stream and reorder space are available. The
+second request requires the first response's strong ETag. Larger objects
+can use additional ETag-pinned ranges. When two ranges correspond to
+the BLAKE3 root's two children, the reader hashes them independently at
+their absolute offsets and merges them in order. Other parallel reads
+feed the hash in byte order.
 
 Packing is available for eligible files. Thresholds choose packed versus
 standalone publication. Incompressible members can use STORE codecs rather than

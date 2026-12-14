@@ -1,5 +1,29 @@
 # ObjectVeil release changes
 
+## 7.2.0
+
+This release improves cloud transfer scheduling for the cache and migration
+tool. Existing 7.1.0 archives and catalogs require no conversion or re-upload.
+
+- Add `objectveil-migrate --upload-only` to defer cold verification until
+  publication finishes. Retain the source and job state, then run
+  `--verify-only` on the same job before cutover. The default still verifies
+  captured file generations.
+- Begin private captures during destination checks. Start new transfers as
+  earlier payloads finish while their catalog entries are still publishing.
+  Keep staging reservations until the corresponding cleanup is confirmed.
+- Share upload capacity between data PUTs and multipart parts. Configure
+  `primary.max_upload_requests` on cloud backends to adjust the per-client
+  limit. It defaults to 8.
+- Distribute available range requests across concurrent restores. Resume
+  slow reads under the original strong ETag and verify assembled data.
+  Report request, transfer and finalization timings in the restore profile.
+- Read independent catalog partitions concurrently with ordered checkpoints
+  and keep download workers supplied across inventory pages. Preserve local
+  deletion history when restoring plaintext archives.
+- Update `serde_json` and the `curve25519-dalek` dependency used by
+  `ed25519-dalek`.
+
 ## 7.1.0
 
 Includes RCS archive fixes, bounded read retries and queued validation under

@@ -13,8 +13,10 @@ describes the workflow; it does not itself establish acceptance of a build.
 Perforce server into packed chunks or standalone objects with a durable catalog.
 A new cache can discover these archives using the same primary location and
 namespace UUID, independently of the migration machine or its local manifest. The tool preserves the originals
-and checks every imported file by downloading it through a separate read-only
-cache. Large uploads use the cache's parallel multipart transfer.
+and by default checks every imported file through a separate read-only cache.
+Large uploads use the cache's parallel multipart transfer.
+To keep slow downloads from delaying uploads, use
+[separate upload and verification passes](#separate-upload-and-verification-passes).
 
 For a new plaintext depot, set `primary` to the version-file container or
 bucket and prefix. Leave both `secondary` and `keystore` absent.
@@ -43,6 +45,12 @@ verification. If a new writer requests access during capture, capture is abandon
 and the writer is allowed to proceed promptly. This can briefly delay a normal
 write open; a nonblocking write open may receive `EWOULDBLOCK` and need to retry.
 Live copying does not promise zero added writer latency.
+
+During live upload, up to four readers hash different files concurrently,
+limited by `--jobs`. Each holds at most one file and releases its lease before
+waiting for the journal or an upload slot. The walker delivers hashes and
+deferrals in traversal order even across directories. With `--jobs 1` or
+`--plan`, the walker hashes one file at a time.
 
 Live mode accepts local ext2/3/4, XFS, Btrfs and tmpfs filesystems, and requires
 working Linux file leases. Network filesystems, FUSE, overlay filesystems and
@@ -172,17 +180,39 @@ directory as `--archive-root`. A physical file such as
 the configured cache root. The argument is not a client workspace or a logical
 `//project/...` depot path.
 
-The tool streams copies into a private spool, uses the cache's existing encryption
-and publication pipeline, then cold-restores and hashes every archive. It does
+By default the tool streams copies into a private spool, publishes through the cache and
+cold-restores and hashes every archive. Plaintext namespaces use only the
+primary storage location. Encrypted namespaces also require their keystore. It does
 not start cache eviction, garbage collection or legacy backfill. Progress is
 recorded only after the restored size and BLAKE3 match the captured file.
 The verification reader checks remote catalog and key authority before and
 after decoding. It hashes the decoded bytes as they stream through the reader,
 which avoids writing and syncing a second plaintext file for each verification.
-For encrypted standalone uploads, the writer pins the already captured spool
-file, verifies its size and digest before minting a key, and authenticates the
-plaintext again while encrypting it. This saves one plaintext copy and sync
-per standalone archive. Concurrent verifiers checking different keys in the
+For plaintext standalone objects on cloud storage, both publication checks
+and verification-only runs stream the cold bytes directly into BLAKE3.
+Objects smaller than 8 MiB use one verification GET. From 8 through 16 MiB,
+eligible objects can use two ranges without a separate HEAD. The first
+response supplies the strong ETag for the second request. If no strong
+ETag is available, the reader discards the partial response and uses one
+full GET. Larger objects can use up to 16 parallel range reads. The
+restore threshold and thread limit apply. At exactly 8 MiB and from 12
+through 16 MiB, the two GETs match the left and right children of the
+BLAKE3 hash tree. Each response can be hashed as it arrives. The reader
+checks both lengths and combines the hashes at the original split point.
+For sizes between 8 and 12 MiB the reader buffers the second half so a
+very small final range does not need a separate request.
+The 64 MiB process-wide budget charges 4 MiB per streaming pair and the
+actual reserved buffer size for other parallel proofs. When it is full,
+a reader streams sequentially. Each check still reads
+the entire archive and rejects a changed generation, length or digest.
+
+For large plaintext standalone uploads, the writer opens the private spool
+once, verifies its length and digest, and reads multipart buffers from that
+same file. It rechecks the digest over those buffers before committing the
+object. A mismatch aborts the upload. Encrypted standalone uploads verify
+the captured spool before minting a key and authenticate the plaintext again
+while encrypting it. Both paths avoid a second plaintext staging copy.
+Concurrent verifiers checking different keys in the
 same catalog shard can share a listing that starts after their requests arrive.
 
 Live import starts processing the first batch while it is still discovering
@@ -193,23 +223,136 @@ resume using the same job. Use upload `--plan` when you need to inspect the
 entire source before allowing any writes. Snapshot and replica imports still
 verify the complete sealed inventory before publishing anything.
 
-Large stored objects use the same bounded parallel multipart uploader as the
-cache, with four in-flight parts of 8 MiB per object. `--jobs` bounds concurrent
-archive publishers and defaults to four. It accepts 1 through 64. Each free
-publisher can admit another archive while an unrelated upload is still running.
+While checking the destination format and ownership, the tool can start up
+to `--jobs` private captures. They use the ordinary spool reservations.
+The journal records each candidate before the copy starts. If the spool
+fills, the remaining candidates stay queued. Publication and verification
+wait for the destination checks and any configured keystore self-test to
+succeed. A failed check can leave private copies for the next run to reconcile.
+Keep the same job directory and source. `--verify-only` skips capture.
+
+The `migration destination ready` log reports elapsed seconds from the start
+of the transfer phase. `early_captures` counts capture tasks started during
+the checks. `initial_publishers` counts ready captures dispatched as soon as
+the checks passed. A slow source can leave that second count at zero.
+
+Migration uses the cache's transfer engine. Stored objects up to 16 MiB
+use one PUT. Larger objects use four 8 MiB part slots per file and can
+borrow up to four more from a shared pool. `primary.max_upload_requests`
+limits simultaneous data PUTs and parts across all publishers on the backend
+(default 8). Plaintext standalone publishers can check the catalog predecessor
+while sending the payload. The recovery descriptor follows a successful PUT
+and source generation check. Catalog publication then precedes the combined
+local receipt and Clean commit. `--jobs` bounds simultaneous archive data
+transfers, pack admissions and seals. It defaults to four and accepts 1
+through 64. After a successful standalone PUT, the next transfer can start
+while the prior file finishes publication. Total publishing tasks are
+limited to `jobs + min(jobs, 16)` and the available spool budget.
+While publishers are busy, the tool can prepare up to another `--jobs`
+private source captures, including completed captures waiting for a publisher.
+These share the same spool budget. The completion log reports
+`peak_capture_tasks`, `peak_payload_slots` and `peak_publisher_tasks`
+to distinguish capture, payload activity and total publishing concurrency.
 Cold verification has up to 16 workers, also bounded by `--jobs`. Small
 archives share packs according to the cache's `pack_max_file_bytes` threshold,
 path bucket and compression settings. Standalone transfers can continue while
 a partial pack seals. Both modes verify every selected member, including the tail.
+The uploader can group more small files in a pack than it has payload slots.
+In ordinary mode, up to `2 × jobs + min(jobs, 16)` archives can be in
+capture, publication and verification. Members waiting for a pack to seal
+can raise the total to eight times the job count, capped at 64 for this
+extension. For example, two jobs allow six active archives and up to 16
+including pending members. All reservations still count toward the spool
+budget. The members count against the ordinary limit again as soon as a
+seal starts. The coordinator can seal a partial pack when draining, when
+the pack blocks admission or after 50 ms without another pending member.
+Very small spool budgets can force additional packs and catalog operations.
 The fixed multipart format permits at most 10,000 parts per stored object
 (83,886,080,000 bytes, including encryption framing); larger uploads are refused.
 The normal configured cache/file limits also apply.
+
+Migration publishers, cold verification and downloads share the cache's
+[slow cloud request handling](TUNING.md#slow-cloud-requests). A PUT that
+falls behind several comparable transfers can retry through the provider
+SDK. A stalled GET with a strong ETag can resume at the first missing byte.
+Verification still hashes the complete object and rejects version
+changes. Downloads to disk share extra range requests across files, so a
+busy backend can start the next file on one stream. At the default threshold
+a 16 MiB file uses at most six streams. With 32 simultaneous large restores and
+the usual 40 spare streams, each can borrow one additional stream. Concurrent
+restores use requests of at most 4 MiB when range reads are enabled and a
+strong ETag is available. Verification-only reads use the separate memory
+budget described above.
+
+For a large backlog, benchmark `--jobs 8` and `--jobs 32` with
+`primary.max_upload_requests` held at 8. More publishers can fill data
+slots while other files wait for catalog writes. Budget enough spool
+space for the additional captures, and compare both time to the last
+publication and total time through cold verification. In a 768 MiB Azure
+trial with 48 standalone files, an 8 GiB spool and eight data requests,
+eight jobs published at 48–55 MiB/s and finished verification at
+25–33 MiB/s overall. One 32-job trial reached 105 and 37 MiB/s respectively.
+These short trials include startup and reflect one host and network path.
+Keep the lower setting if workspace pressure or provider throttling rises.
+
+### Separate upload and verification passes
+
+Use `--upload-only` when the entire pass should reach storage before cold reads
+begin. Run `--verify-only` as a second process when inbound bandwidth is available.
+The two processes take the same exclusive job lock. Let the first process exit
+before starting the second. Keep the source, private state and destination
+ownership intact through verification.
+
+```sh
+objectveil-migrate /etc/objectveil/config.json \
+  --archive-root /p4/1/depots --source-kind live --source-id existing-server-import \
+  --state-dir /var/lib/objectveil-migration/job-001 \
+  --jobs 32 --spool-budget-gb 64 --upload-only
+```
+
+The upload checks captured bytes, publishes data and recovery metadata, and
+confirms that the remote catalog selects the exact local receipt before
+releasing the private copy. Metadata reads still occur. Encrypted deduplication
+can also read an existing encrypted blob to authenticate it before reuse.
+The journal holds the
+paths, lengths and digests needed for the later pass. No payload readback queue
+accumulates in memory or on disk. The journal and writer manifest still need
+space proportional to the number of files.
+
+Check `files_published`, `bytes_published` and `files_skipped` in the output or
+`report.json`. **Exit 0 with `published_unverified` means publication succeeded.
+Verification is still required.** Exit 2 with `published_partial_unverified` means
+the live pass skipped entries. The verification counts are zero in either case.
+After a failed upload, repeat the upload with the same job directory. A new live
+upload starts a new scan and replaces the selection for verification.
+
+```sh
+objectveil-migrate /etc/objectveil/config.json \
+  --archive-root /p4/1/depots --source-kind live --source-id existing-server-import \
+  --state-dir /var/lib/objectveil-migration/job-001 \
+  --jobs 16 --spool-budget-gb 64 --verify-only
+```
+
+This process reads the recorded generations from storage, checks current
+authority and compares every length and digest without republishing. Repeating
+it checks the whole eligible selection again. For live jobs it retains the
+recorded skips and ignores subsequent source changes. Verify a live pass
+before starting the next one. An archive that changes or disappears on the
+live server may no longer be available to repair a bad upload. Use a retained
+snapshot or sealed replica when the exact source must remain recoverable.
+If a proof fails, keep the source and job state and stop cutover. Retry
+`--verify-only` after a transient read failure. Investigate persistent missing
+or corrupt data before proceeding. An upload retry can reuse an existing
+catalog receipt and may leave a damaged payload untouched. Resolve any skips
+and follow the cutover checks below.
+
+### Overlapping and windowed uploads
 
 For same-host upload scheduling, add `--upload-first` to the normal upload
 command. The uploader refills individual publishing slots as work completes.
 The tool accumulates up to eight times `--jobs` archives or the available
 spool budget, whichever comes first. It then cold-verifies that window before
-uploading again. Verification uses up to 16 workers and respects `--jobs`.
+uploading again. Verification uses the same worker limits described above.
 A final partial window also verifies. The ordinary upload mode overlaps
 publication and verification across the stream of archives. Both modes keep the captures
 and their full staging reservations through verification and record the same
@@ -219,8 +362,10 @@ and total verified elapsed time separately on the same source and fresh targets.
 
 For a throughput trial, compare `--jobs 8` and `--jobs 16` on representative
 archive sizes if the uploader has the disk space and network capacity.
-An active multipart transfer can hold up to 32 MiB of part payloads per
-archive, in addition to staging and SDK buffers. Measure job time and both
+With the default request limit, active multipart transfers share up to
+64 MiB of part payloads per backend. Allow an additional 16 MiB per process
+for two queued multipart reads (32 MiB for two single PUTs), plus staging,
+snapshots, sealed packs and SDK buffers. Measure job time and both
 backend byte counters in the completion log. The same line reports
 `backend_gets`, `backend_heads`, `backend_lists` and `backend_puts`.
 Compare these counts per verified archive when testing a workload with many
@@ -230,12 +375,26 @@ wire rate.
 
 `--spool-budget-gb` reserves space for the bounded active file copies, immutable
 upload snapshots, encryption and cold verification. It does not reserve or require
-a full copy of the archive tree. Its per-file allowance is deliberately larger
-than that file's plaintext size. Ensure the filesystem actually has this free
-space plus room for operating-system overhead. Journal and cache database growth share the
-workspace allowance with active file work and are refused before extending beyond
-it. This accounting is not an operating-system disk quota; a quota or disk error still
-causes a resumable failure. Never place this work area on the primary archive
+a full copy of the archive tree. Plaintext cloud jobs reserve twice the
+captured size plus 64 MiB per archive. A 16 MiB file reserves 96 MiB.
+Encrypted jobs retain extra space for framed ciphertext and verification.
+During ordinary upload a verified plaintext file at or above the packing
+threshold can supply staging space for a later archive. In `--upload-only`
+the corresponding point is durable publication and confirmation of remote
+authority. Both require removal of the capture and a directory sync.
+The scheduler keeps the measured ancestor directories plus 1 MiB of
+headroom charged for each such file. The original reservations stay
+locked against database growth until the workspace recount.
+`staging_bytes_reused` reports the cumulative amount applied to later
+admissions. It can exceed the size of the workspace over a long run.
+
+If no completed transfer can make enough space, the tool drains the
+window and recounts retained files. The ordinary scheduler also recounts
+after 4,096 admissions to bound the retained path list.
+Frequent recounts can leave the network idle. Increase
+the budget only if the filesystem has the space plus room for operating-system
+overhead. Journal and cache database growth share the workspace allowance
+with active file work. A quota or disk error still causes a resumable failure. Never place this work area on the primary archive
 filesystem without independently provisioning its capacity.
 
 Repeat the same command and job directory after a failure or interruption. Source
@@ -262,7 +421,7 @@ an older completed pass; run a normal import pass first. In live mode it does no
 scan the current source again or upload later changes, and it retains the
 recorded skips. Run a normal import pass to discover and publish new generations.
 
-Live reports use `live_pass_complete` when the pass has no skips and
+Verified live reports use `live_pass_complete` when the pass has no skips and
 `live_pass_partial` otherwise. `files_skipped` counts deferred source entries,
 including a vanished directory when its individual files cannot be enumerated;
 it is not necessarily an exact count of missing archives. The live summary records
@@ -341,7 +500,13 @@ finishes, or create a new sealed plan after a relocation.
 
 The partition inventory reads a bounded page of namespace keys at a time and
 checks the selected catalog metadata before and after the walk. A changed
-generation interrupts the live scan. A retry can reuse completed partitions
+generation interrupts the live scan. If a partition contains just one
+delta with a strong ETag, the reader can fetch it directly from the first
+listing and check its ETag. This avoids a second LIST for that partition.
+The reader tracks at most 16,384 such entries with a combined key and ETag
+length of at most 512 bytes each. All other partitions use the regular
+partition scan. A conflicting single-delta GET or a changed final listing
+discards the partial inventory. After an interruption, a retry can reuse completed partitions
 when all catalog validators were strong and still match. For metadata without
 a strong ETag, the reader downloads the bounded object and fingerprints its
 bytes on each pass. Allow local workspace for the on-disk inventory of the
@@ -350,9 +515,43 @@ restore tree once to account for interrupted staging files, including in
 directories with more than 100,000 children. Long-term recovery from a sealed
 inventory also requires preserving its matching payloads and any required encryption keys.
 
+The download inventory reads independent catalog partitions concurrently
+and checkpoints them in key order. It allows up to eight full partition
+reads. A partition containing just one delta with a strong ETag costs one
+quarter of a full read, so up to 32 such partitions can run together.
+Both `--jobs` and available workspace limit concurrency. Each reader
+reserves 64 MiB. Beyond eight readers the tool leaves at least half the
+remaining space available for the inventory database. It compares the GET
+with the listed ETag and checks the namespace again before restoring files.
+
+For plaintext standalone archives, up to `--jobs` payload transfers
+can run alongside up to `--jobs` local publications. A transfer slot becomes
+available as soon as the payload arrives, while the previous file completes
+its catalog recheck and durable publication. The destination verifies the
+length and digest of the bytes it copies into its private file before
+making it visible. The total number of archives in these stages, including
+catalog lookups, is bounded by `jobs + 2 × min(jobs, 16)` and the spool budget.
+
+For an uncompressed plaintext standalone with a matching catalog identity,
+the private staging reservation covers the downloaded file, the destination
+copy and a 64 MiB allowance. A 16 MiB archive therefore reserves 96 MiB.
+Packed and encrypted entries retain their own staging requirements.
+
+After successful publication and confirmed removal of a plaintext standalone
+staging file, another archive can use its reservation even if a different
+transfer is still running. The tool keeps filling available slots across
+inventory pages. It can hold up to eight times `--jobs` outstanding
+reservations, including any that lack confirmation of cleanup. When no
+running transfer can free enough space or a reservation slot, the tool
+drains the remaining work and recounts retained scratch space. A tight
+budget can reduce concurrency.
+
 When restoring plaintext packs, ObjectVeil groups selected members by pack,
 downloads each selected pack once, validates its address and footer, and checks
 each selected member's length and digest before publishing its local file.
+Decoded members go directly to the destination's private staging files in
+batches of up to 256 members or 16 MiB of decoded data. A larger member runs
+alone in its batch.
 The default download rechecks the current catalog as each group is processed.
 For a partitioned catalog whose writers, obliterates, catalog maintenance and
 pack compaction are fenced for the entire download, add `--quiescent-catalog`

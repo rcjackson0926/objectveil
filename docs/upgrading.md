@@ -58,6 +58,23 @@ require existing matching remote markers.
 5. Restart the matching daemon and application under the archive-owner UID.
    Verify warm/cold reads and recoverability before authorizing eviction.
 
+## From 7.1.0 to 7.2.0
+
+Use the [coordinated update procedure](#updating-a-compatible-installation).
+Keep the existing `objectveil/1` configuration, namespace, catalog and archive
+data. No conversion or re-upload is required. Keep the original keystore
+for an encrypted namespace. Restart every managed Perforce process with
+the matching preload library.
+
+The new cloud setting `primary.max_upload_requests` is optional. It defaults
+to 8 and takes effect on daemon restart. Keep a copy of the 7.1.0
+configuration for rollback. An older binary can reject the new setting.
+
+The default migration still verifies each published generation. If you
+choose the new `--upload-only` mode, retain the source and job directory.
+Complete [the separate verification pass](migration.md#separate-upload-and-verification-passes)
+before cutover. A successful upload-only exit leaves verification pending.
+
 ## From a 7.1.0 prerelease to 7.1.0
 
 This update changes no configuration, native namespace, license, catalog or

@@ -1,10 +1,10 @@
 {
   "product": "ObjectVeil",
-  "release": "7.1.0",
-  "source_commit": "ff59285a2fe76951cd58fbd80f95f30a872e5cad",
+  "release": "7.2.0",
+  "source_commit": "5c9b693b2ef926b7155b8c28fb63fd90256562e0",
   "status": "passed",
   "provider": "Azure Blob Storage",
-  "scope": "Actual Perforce text+D RCS archives published through native migration ingest and restored through the exact packaged daemon and preload library",
+  "scope": "Real Perforce text+D archives and separate migration CLI round trips using the packaged programs. The migration fixture includes identical files at different paths, packed files and a file above the multipart threshold.",
   "rcs_revisions_per_archive": 3,
   "storage_routes": [
     "standalone",
@@ -18,19 +18,19 @@
   "cloud_objects_preserved_by_reads": true,
   "platforms": {
     "glibc2.17": {
-      "commit": "ff59285a2fe76951cd58fbd80f95f30a872e5cad",
+      "commit": "5c9b693b2ef926b7155b8c28fb63fd90256562e0",
       "status": "passed",
       "runtime_glibc_baseline": "2.17",
       "runtime_sha256": {
-        "objectveil-initialize": "ce7c8c42a3a40444b9bfafa2769bc6a92bf5655a6dba17aa7d8aa8ca85ecf54b",
-        "objectveil-migrate": "2a1171abed3f7ad02ef41f19d6ac29b63b6be3ed1007ed169ad96fa3e72bca71",
-        "objectveil-manifest-summary": "720266018c44e2589599823a872199867582883d80e4f4c0f2f40604f1eae073",
-        "objectveil-rescan": "a1434216bd6658bcdee33044052a271b1a1cc975a24ea4677831c57b1d59ff54",
-        "objectveil-verify": "04eb7d7f1dcb3ae949530a7d37fdea941d4557d97a9c8d14028d8f9f2f5ecb24",
-        "objectveil": "5f89f27b3e4135e443d77a27a29133153a0ee7bbe56f37bd40abcccfc73968b8",
-        "libobjectveil_shim.so": "56a1e3c7f5bed5143382f33c36eebb66b8e018d5817e601421b75d64fb29fa89",
-        "objectveil-rebuild-catalog": "07f56695f6c57523e1e5c91d8df9ac59bd111c61ab39dbc394b3366166bc53d7",
-        "objectveil-dedup-measure": "f312f074d76e3a6b39775647b28e6f381357a2ebc3c2ce203bf072282f0e43b8"
+        "objectveil-initialize": "6442b66b9d9feeb85b54e79b2c7a44b7f980af024178fbece3da8d13d6922d52",
+        "objectveil-migrate": "5f244031db3cec1c14f57e35dd5808f4106e0a2e917d6721e618ed794c4a4417",
+        "objectveil-manifest-summary": "72b8cf6f313c6d6f8cb45f4a405f789192bbc92b9c126c43b6cc7f8b5bd0f9ee",
+        "objectveil-rescan": "0d9e658ed95c00204421628f15e368b87291fe7bcb088b96f85b51fccf78208d",
+        "objectveil-verify": "d4d3799b7db13cdbcb11bbe23b95d037ceba51744d172fe537033a652372590e",
+        "objectveil": "c5bdaa49898ba27aa45858ca2886d06b5be222464754968a4a04de19b0204252",
+        "libobjectveil_shim.so": "6451c7229b1c3adad4cba87e4e9bf89da07e5deeea2ad295a50ed4daa88c9499",
+        "objectveil-rebuild-catalog": "06e9e8479b7cf7b638f065a23ca8f415e23ad9d49f2b921131132799d90ebe78",
+        "objectveil-dedup-measure": "20195aeb5dd6a12285efd617e7909666b0d11ffb251a18be74e19aabb48e2870"
       },
       "rcs_revisions": 3,
       "depot_maps": 2,
@@ -42,22 +42,38 @@
       "preload_regression_tests": 5,
       "writer_and_readonly_coherence_tests": 2,
       "cloud_live_cleanup_verified": true,
-      "test_host_glibc": "2.39"
+      "test_host_glibc": "2.39",
+      "migration_cli": {
+        "status": "passed",
+        "binary_sha256": "5f244031db3cec1c14f57e35dd5808f4106e0a2e917d6721e618ed794c4a4417",
+        "host_glibc": "2.39",
+        "files": 5,
+        "bytes": 19940475,
+        "packed_files": 4,
+        "published_unverified": 5,
+        "verified_files": 5,
+        "restored_files": 5,
+        "already_present_on_second_download": 5,
+        "sha256_match": true,
+        "source_preserved": true,
+        "cloud_preserved_by_reads": true,
+        "prior_signed_license_accepted": true
+      }
     },
     "glibc2.39": {
-      "commit": "ff59285a2fe76951cd58fbd80f95f30a872e5cad",
+      "commit": "5c9b693b2ef926b7155b8c28fb63fd90256562e0",
       "status": "passed",
       "runtime_glibc_baseline": "2.39",
       "runtime_sha256": {
-        "objectveil-initialize": "497aed821bdf2f778aa9f5eb8c532864f84c351f459f8a16e9875bd6bfd5862c",
-        "objectveil-migrate": "d9ae54cd0160704fd32bb69a281e000fc9d8ae31bc90fd509c6243e48f10e0d1",
-        "objectveil-manifest-summary": "6922ca84c83f0bc81117ea5ae0bfe4388e9c728159ce5b16ebb67aa6b94de093",
-        "objectveil-rescan": "bd3fb0b38c254dd3dc6bd8148c0e95ef0eadecc99890bc9e047209a81f2cd0b0",
-        "objectveil-verify": "090aec9c93d426dcd100dbb962d044a52b8569bb536e8c30ccd068884c6b785d",
-        "objectveil": "2f14f5efe3295e8bea6d2d87ebf13592e30526c87b5bce0d428aad3e09e27531",
-        "libobjectveil_shim.so": "de372b6c054bc18f1b50ac6f0d41b8a24a1ef2c68961f74d887e046cbdd808a3",
-        "objectveil-rebuild-catalog": "12bf40448be8c291f067b33c88694d8fead43fbd3941b172cb34f358d3c050b2",
-        "objectveil-dedup-measure": "aed57f768d8d47180a7ef503fd5599847820b055692f82b19a544ef8d5c9387d"
+        "objectveil-initialize": "a710be81269456bb182416cef6d85b82be111f353920ccd2905d5f12de4be092",
+        "objectveil-migrate": "1e0c3ee68e6a3e521e1ab7f6016f65c729a5ebd07f6b05199429ca6fdd6c0a79",
+        "objectveil-manifest-summary": "554504e270f3763525000377d33a12a6779f5e9ba1b0f0d2a91d1310225ed124",
+        "objectveil-rescan": "f9f066c9f4242d6830301efcd4ad2c235dfbc70cb596960a56c5cd7d011d7c45",
+        "objectveil-verify": "085f0779f4b6355fe3a9f2805f48f566fb6b0bd8f0d0859491fd5d32e30ed30a",
+        "objectveil": "e7a8f3317a7a6b7df662a338968f195485deca99c115085b27172ee4b0b7cb2a",
+        "libobjectveil_shim.so": "3ea8619b1d4903a50490ffbea92c8ffc7f4a3ae6b4d07d84ff884798f911ffbf",
+        "objectveil-rebuild-catalog": "5276036d2a1a21a5b7ebca529d48643045371955f14002e5e5fd2abe1d60eb5a",
+        "objectveil-dedup-measure": "86f09eee2514eba0d542af7a496ab2e612c6a84acc42593dfb2525ec433ed60c"
       },
       "rcs_revisions": 3,
       "depot_maps": 2,
@@ -69,47 +85,83 @@
       "preload_regression_tests": 5,
       "writer_and_readonly_coherence_tests": 2,
       "cloud_live_cleanup_verified": true,
-      "test_host_glibc": "2.39"
+      "test_host_glibc": "2.39",
+      "migration_cli": {
+        "status": "passed",
+        "binary_sha256": "1e0c3ee68e6a3e521e1ab7f6016f65c729a5ebd07f6b05199429ca6fdd6c0a79",
+        "host_glibc": "2.39",
+        "files": 5,
+        "bytes": 19940475,
+        "packed_files": 4,
+        "published_unverified": 5,
+        "verified_files": 5,
+        "restored_files": 5,
+        "already_present_on_second_download": 5,
+        "sha256_match": true,
+        "source_preserved": true,
+        "cloud_preserved_by_reads": true,
+        "prior_signed_license_accepted": true
+      }
     },
     "rhel9": {
-      "commit": "ff59285a2fe76951cd58fbd80f95f30a872e5cad",
+      "commit": "5c9b693b2ef926b7155b8c28fb63fd90256562e0",
       "status": "passed",
       "platform": "RHEL9 user space, glibc2.34",
       "runtime_sha256": {
-        "objectveil-initialize": "cc4ba336b3037e26137ee2bce29eb5060fd76b7c17316506c2f4f974dfb7b9ca",
-        "objectveil-migrate": "0ed610ab77d3ab21b8bbb487846386d97c1524147cb814009d574f5d63bf0295",
-        "objectveil-manifest-summary": "a7dacdb3d1747b5d4562c3ff89b53fc62042a494c4abfcdc246259d1b727892f",
-        "objectveil-rescan": "6455e0fdb1c2d13cda6d14856c42558e106b09fd5e47d0cdccede1a97f471a57",
-        "objectveil-verify": "a3d809ea5764699b4177f1caec0e09affb1df8974520a520e572dba9527e05c6",
-        "objectveil": "847ead990c6a64e425b1ccc3d925fd0e86f8932b26d5639bbcbb6d519ef69b3b",
-        "libobjectveil_shim.so": "d2eac2c69e6dcfb51847595f44919a26ad1fe25aeead96bf1a6d8aa9dde23a32",
-        "objectveil-rebuild-catalog": "d69ecfb6dd9f4ee9b80e0389d11b0a0db56f441d098f3428cb30f313a103cc2d",
-        "objectveil-dedup-measure": "5a4e75424077fed48fa28d66372e2cd3d12289e24fb1275c9f433523b835ad58"
+        "libobjectveil_shim.so": "fa4557f5e797993df10763d68da76ebc9685249fd1232572dfa554126fc68057",
+        "objectveil": "30e30ecf8040a97082cf8b745c110148e809f05ab1526d90c447754675b5f817",
+        "objectveil-dedup-measure": "989ceefc4865d7e2717e65d703129e32aad035b36763d6ec7a17c231e3583ec2",
+        "objectveil-initialize": "197c484f8f9c1f9b3aff774b6754c5969fa8955c0e291b6313500785c63bf7f8",
+        "objectveil-manifest-summary": "f77c32ef953ca3f7383aa5654010a23af8674f10c4e7577baccac489663fa555",
+        "objectveil-migrate": "bd093d84430d095f655768b6a1659bdd28e5e667be85054aa379e9313fcaa6db",
+        "objectveil-rebuild-catalog": "84289642144a4710e27cf2a6407216b6645936882255c4d24f0c223d5aea35a4",
+        "objectveil-rescan": "c52ac68ee5976995d5681dc9b477143996142b5fd0fd8ba8cba0aa3c10049297",
+        "objectveil-verify": "31834405d1c0ac2e27e6e3ca61ca81ca016f174ef54724e347ed9884daa6ba74"
       },
       "rcs_revisions": 3,
       "depot_maps": 2,
+      "writer_and_readonly_coherence_tests": 2,
+      "cloud_live_cleanup_verified": true,
+      "stable_sorts_after_prerelease": true,
       "azure_storage_routes": [
         "packed",
         "standalone"
       ],
       "azure_cold_cycles": 16,
-      "writer_and_readonly_coherence_tests": 2,
-      "cloud_live_cleanup_verified": true,
-      "stable_sorts_after_prerelease": true
+      "migration_cli": {
+        "status": "passed",
+        "binary_sha256": "bd093d84430d095f655768b6a1659bdd28e5e667be85054aa379e9313fcaa6db",
+        "host_glibc": "2.39",
+        "files": 5,
+        "bytes": 19940475,
+        "packed_files": 4,
+        "published_unverified": 5,
+        "verified_files": 5,
+        "restored_files": 5,
+        "already_present_on_second_download": 5,
+        "sha256_match": true,
+        "source_preserved": true,
+        "cloud_preserved_by_reads": true,
+        "prior_signed_license_accepted": true
+      }
     }
   },
   "cleanup": {
-    "owned_prefixes": 6,
+    "owned_prefixes": 15,
+    "preliminary_build_prefixes": 6,
+    "additional_test_attempts": 0,
     "live_test_objects_remaining": 0,
-    "soft_deleted_records_retained": 30,
+    "soft_deleted_records_retained": 124,
     "soft_delete_retention_days": 7,
     "permanent_delete_allowed": false,
-    "scope": "Only the fresh prefixes owned by this task"
+    "scope": "Includes the preliminary and final builds. Only fresh test prefixes created by this release run."
   },
   "limitations": [
-    "Azure only; S3 and GCS live tests were not rerun for this release.",
-    "The glibc2.17 bundle loaded on an actual2.17 runtime; its Perforce and Azure workloads ran on Ubuntu glibc2.39.",
-    "Native RHEL9 tests used RHEL9 container user space on the Ubuntu host kernel; host systemd and enforcing SELinux are not certified.",
-    "Tests used the isolated developer-license fallback, not a customer license."
+    "Live cloud tests covered Azure Blob Storage. S3 and GCS were outside this release test run.",
+    "The glibc 2.17 bundle passed its loader checks on glibc 2.17. Perforce and Azure tests for both tarballs ran on Ubuntu with glibc 2.39.",
+    "The RPM lifecycle and Perforce tests ran in RHEL 9 user space on an Ubuntu kernel. All three standalone migration CLI round trips ran on Ubuntu with glibc 2.39.",
+    "Package checks used containers. Host systemd and enforcing SELinux were outside the test scope.",
+    "Migration CLI tests used an existing signed license. Perforce fixtures used isolated test licensing.",
+    "These correctness checks do not establish a throughput guarantee."
   ]
 }

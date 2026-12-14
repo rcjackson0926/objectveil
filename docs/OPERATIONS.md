@@ -26,7 +26,7 @@ migration tool and initializer check their own integrity seal at startup.
 Preserve native state and follow [upgrading](upgrading.md) for format
 compatibility requirements.
 
-The 7.1.0 release provides two Linux x86-64 tarballs. Run
+The 7.2.0 release provides two Linux x86-64 tarballs. Run
 `getconf GNU_LIBC_VERSION` and choose the glibc 2.39 build on hosts with 2.39
 or newer, or the glibc 2.17 build on hosts with 2.17 through 2.38. Follow
 `INSTALL.txt` to verify and extract the archive. All executables and
@@ -760,6 +760,10 @@ while polling discards the old token and starts a fresh metadata request,
 because the previous result may already have been consumed.
 
 Read-only ENSURE validation also admits at most 64 jobs with 16 active workers.
+The daemon retains completed validations for a continuation FETCH for up to
+10 seconds after completion. It tracks at most 128 paths including running
+jobs. Starting a read of another archive does not discard a pending result.
+A new ENSURE for the same path always starts a fresh authority check.
 An exact `BUSY` reply indicates local admission pressure; the shim backs off
 within the existing operation deadline without consuming transport retries.
 Cancelled blocking validation retains its permits until the work finishes.
@@ -776,7 +780,7 @@ The versioned `STAT` endpoint remains synchronous, but the current shim uses
 Deploy the matching `OBJECTVEIL/1` daemon and shim together and restart every
 shim-bearing process; incompatible peers fail the operation.
 
-**Writer inline short-wait.** `fetch_poll` waits up to
+**Short waits on the shim connection.** Writer FETCH waits up to
 `SHIM_FETCH_INLINE_WAIT_MS` (250 ms) before replying. A restore that finishes
 within that wait returns `OK` in the initial round trip; a slower restore
 returns `RESTORING` and continues through polling. The shim's `OBJECTVEIL_RPC_TIMEOUT_MS`
@@ -784,10 +788,13 @@ override is floored at `MIN_RPC_TIMEOUT_MS` (1 s, compile-time
 guaranteed to exceed the inline wait), so a too-aggressive timeout
 override can't spuriously fast-fail during the inline wait.
 
-Read-only validation registers its task immediately and uses progress polling
-without the writer's inline wait. This prevents an older validation from being
-reinserted after a newer read has started. Warm validation also hashes the local
-file; account for that I/O and authority traffic when sizing reader caches.
+Read-only ENSURE registers a fresh validation immediately. Both ENSURE and
+continuation FETCH can wait up to the same 250 ms for that task to finish.
+Completion wakes the waiting call, so a quick validation can avoid another
+poll and its backoff. The daemon collects the result only if the same task
+still owns the path. A timeout leaves an active task available to later polls.
+Warm validation also hashes the local file. Account for that I/O and
+authority traffic when sizing reader caches.
 
 **Observability.** `objectveil_restores_polled_total` counts writer cold restores
 that outlasted the inline wait and were served via the `RESTORING` poll
